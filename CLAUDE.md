@@ -22,7 +22,7 @@ Use the latest pnpm release and the latest Node.js LTS, as long as all of these 
 |---|---|---|
 | pnpm | `packageManager` in `package.json` | `pnpm/action-setup` in every workflow, Dependabot |
 | pnpm settings (`overrides`, `allowBuilds`, `pmOnFail`) | `pnpm-workspace.yaml` | pnpm, Dependabot |
-| Node.js | `node-version` in each workflow under `.github/workflows/`, `engines.node` in `package.json` | CI |
+| Node.js | `node-version` in each workflow under `.github/workflows/`, `engines.node` in `package.json` | CI, and Claude Code cloud sessions through `.claude/hooks/use-ci-node.sh` |
 
 Rules:
 
@@ -30,6 +30,7 @@ Rules:
 - Never put pnpm settings in a `"pnpm"` field of `package.json`. pnpm 11+ ignores that field. Settings go in `pnpm-workspace.yaml`.
 - Dependency install scripts run only if `allowBuilds` in `pnpm-workspace.yaml` allows them. In CI, a package with a script that is neither allowed nor denied fails the install with `ERR_PNPM_IGNORED_BUILDS`. When that happens, read the script in the installed package. Deny it (`false`) unless the build or dev server actually needs it, and record the reason in a comment. Prove the decision by running `CI=true pnpm install --frozen-lockfile`, then `pnpm build`.
 - Keep `pmOnFail: ignore` in `pnpm-workspace.yaml` (see "Why the pin matters"). Because of it, a locally installed pnpm does not switch itself to the pinned version.
+- In Claude Code cloud sessions, the SessionStart hook in `.claude/settings.json` installs the CI Node.js major (read from `test-deploy.yml`) and puts it first on `PATH`, because the cloud image puts its own Node.js first. If `node -v` there does not match the workflows, the hook failed; its `[use-ci-node]` message says why. Say so in the PR, and rely on CI as the final check.
 - Always run pnpm commands that write `pnpm-lock.yaml` with the pinned version, never with whatever pnpm happens to be installed. A different pnpm major can rewrite the lockfile incompatibly.
 
   ```sh
