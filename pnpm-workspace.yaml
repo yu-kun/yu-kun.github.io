@@ -9,6 +9,17 @@
 # (see CLAUDE.md).
 pmOnFail: ignore
 
+# Dependency install scripts are blocked unless listed here; CI fails on any
+# package that is neither allowed nor denied. Deny by default and allow only
+# what the build actually needs.
+#   @swc/core: postinstall only falls back to @swc/wasm when the native
+#              binary cannot load; the native binary installs as an
+#              optional dependency.
+#   core-js:   postinstall only prints a funding message.
+allowBuilds:
+  "@swc/core": false
+  core-js: false
+
 # Force patched versions of vulnerable transitive dependencies that upstream
 # has not bumped yet. .github/workflows/check-pnpm-overrides.yml reports
 # entries that are no longer needed.
