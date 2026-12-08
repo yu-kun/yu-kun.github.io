@@ -1,0 +1,146 @@
+# CLAUDE.md
+
+Personal website built with Docusaurus, managed with pnpm, and deployed to GitHub Pages by `.github/workflows/deploy.yml` on every push to `main`.
+
+- `pnpm start`: local dev server
+- `pnpm typecheck`: TypeScript check
+- `pnpm build`: production build (what CI runs)
+
+## Toolchain versions
+
+### Single source of truth
+
+| Tool | Where it is pinned | Read by |
+|---|---|---|
+| pnpm | `packageManager` in `package.json` | `pnpm/action-setup` in every workflow, Dependabot, local pnpm |
+| Node.js | `node-version` in each workflow under `.github/workflows/`, `engines.node` in `package.json` | CI |
+
+Rules:
+
+- Never add a `version:` input to `pnpm/action-setup`. The pnpm version comes only from `packageManager`, so CI and Dependabot always use the same pnpm.
+- Always run pnpm commands that write `pnpm-lock.yaml` with the pinned version, never with whatever pnpm happens to be installed. A different pnpm major can rewrite the lockfile incompatibly (see "Why the pin matters").
+
+  ```sh
+  PNPM_VERSION=$(node -p "require('./package.json').packageManager.split('@')[1]")
+  npx -y "pnpm@${PNPM_VERSION}" <command>
+  ```
+
+  If the local `node_modules` was installed by another pnpm major, run lockfile-only commands (`--lockfile-only`) or work in a clean copy, so pnpm does not ask to delete and reinstall `node_modules`.
+
+### Why the pin matters
+
+Without `packageManager`, Dependabot regenerates the lockfile with its newest bundled pnpm. pnpm 11+ no longer reads the `"pnpm"` field of `package.json`, so it silently drops `pnpm.overrides` from the lockfile, and CI then fails with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`. Any lockfile produced by a mismatched pnpm must be regenerated, not merged.
+
+### When to review the pinned versions
+
+Review the pins at each of these triggers. Do not wait for a failure.
+
+1. **Every security remediation run** (see the next section), check whether the pinned pnpm itself is vulnerable:
+
+   ```sh
+   gh api "/advisories?ecosystem=npm&affects=pnpm@${PNPM_VERSION}&per_page=100" \
+     --jq '.[] | "\(.ghsa_id) \(.severity) \(.summary)"'
+   ```
+
+   Any result is a trigger. Dependabot does not raise alerts for the package manager declared in `packageManager`, so this check is the only signal.
+
+2. **Every security remediation run**, check whether the CI Node.js version is near or past end of life:
+
+   ```sh
+   curl -s https://raw.githubusercontent.com/nodejs/Release/main/schedule.json \
+     | node -e 'const s=JSON.parse(require("fs").readFileSync(0)); console.log(s["v20"])'
+   ```
+
+   Use the major from the workflows instead of `v20`. A trigger fires when `end` has passed or is less than 90 days away.
+
+3. **Pinned pnpm major no longer receives fixes.** If an advisory for the pinned version lists patched versions only in newer majors, the pinned major is effectively unsupported, and a major upgrade is required rather than a patch bump.
+
+4. **First run of each quarter (January, April, July, October)**: even without advisories, bump pnpm to the latest patch of the pinned major (`npm view "pnpm@<major>" version`), and check whether the pinned major is still the oldest one receiving releases (`npm view pnpm dist-tags`).
+
+### How to upgrade
+
+**Patch or minor within the same pnpm major:** update `packageManager`, regenerate the lockfile with the new version (`install --lockfile-only`), and verify as in step 5 of the remediation procedure. The lockfile diff should be empty or limited to metadata.
+
+**pnpm major upgrade:** this changes how the project is configured. Open a dedicated PR and ask for human review in its description. Check at least the following:
+
+- pnpm 11+ ignores the `"pnpm"` field in `package.json`. Move `pnpm.overrides` to `overrides` in `pnpm-workspace.yaml`, and update `.github/scripts/check-overrides.mjs` and `.github/workflows/check-pnpm-overrides.yml`, which read and strip the overrides from `package.json`.
+- pnpm 11+ requires Node.js `>=22.13`. Check `npm view "pnpm@<version>" engines.node` and upgrade Node.js in the same PR if needed.
+- After regenerating the lockfile, confirm that its `overrides:` section still lists every override. That is the failure mode Dependabot hit before.
+- Confirm that `pnpm install --frozen-lockfile` passes with the new version in CI.
+
+**Node.js upgrade:** change `node-version` in every workflow and `engines.node` together, to an LTS line that is not near end of life. Then run the full verification.
+
+## Security alert remediation
+
+This procedure is meant to run unattended, for example as a daily scheduled task after Dependabot's 09:00 JST run. It fixes what Dependabot could not, and the result is a pull request for a human to review.
+
+### Hard rules
+
+- Never merge a pull request, push to `main`, dismiss an alert, or close an issue. A human decides.
+- Never use `--no-frozen-lockfile` in CI, and never commit a lockfile written by a pnpm other than the pinned one.
+- Never remove an entry from `pnpm.overrides` unless `.github/scripts/check-overrides.mjs` reports it as removable.
+- Create at most one remediation PR per run. If a PR from an earlier run is still open, update its branch instead of opening a new one.
+- Write PR titles, bodies and commit messages in English, using conventional prefixes (`fix(deps):`, `chore(deps):`, `fix(ci):`).
+
+### 1. Collect
+
+Start from an up-to-date `main`.
+
+```sh
+gh api --paginate 'repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100' \
+  --jq '.[] | [.number, .dependency.package.name, .security_advisory.severity,
+               .security_vulnerability.vulnerable_version_range,
+               (.security_vulnerability.first_patched_version.identifier // "none")] | @tsv'
+```
+
+If this returns 403 because the token cannot read Dependabot alerts, fall back to `npx -y "pnpm@${PNPM_VERSION}" audit --json`, and say in the PR that alerts came from `pnpm audit`.
+
+Also run the two toolchain checks from "When to review the pinned versions".
+
+If nothing is found, stop: no branch, no PR.
+
+### 2. Triage each alert
+
+- If an open Dependabot PR already updates the package and its checks pass, leave it to Dependabot (patch and minor updates are auto-merged).
+- If a Dependabot PR for it failed or was closed as "no longer updatable", handle the alert here.
+- If no patched version exists (`first_patched_version` is `none`), do not try to fix it. List it in the PR body under "Not fixed" with the advisory link.
+
+### 3. Fix, in this order of preference
+
+1. **Lockfile-only update** (transitive dependency, upstream range already allows the patched version):
+
+   ```sh
+   npx -y "pnpm@${PNPM_VERSION}" update <pkg...> --depth Infinity --lockfile-only --ignore-scripts
+   ```
+
+2. **Direct dependency:** bump the range in `package.json`. A major bump of a direct dependency needs human review: open the PR, but call it out at the top of the description.
+
+3. **Override** (upstream pins a range that excludes the patched version; find the parent with `pnpm why <pkg>`): add `"<pkg>": "^<first patched version>"` to `pnpm.overrides` (keep keys sorted), then `install --lockfile-only`. If the override crosses a major, or a minor in `0.x`, compare the old and new package contents (`npm pack <pkg>@<version>`, then diff `lib/`), and say whether it affects the production build or only the dev server.
+
+### 4. Check the lockfile
+
+- The `overrides:` section at the top of `pnpm-lock.yaml` lists every entry of `pnpm.overrides`.
+- The diff contains only the intended packages and what they pull in. Unrelated churn, such as new `libc:` fields everywhere, means the wrong pnpm wrote the file: discard it and regenerate.
+
+### 5. Verify
+
+Run the verification in a clean copy installed with the pinned pnpm:
+
+```sh
+npx -y "pnpm@${PNPM_VERSION}" install --frozen-lockfile
+npx -y "pnpm@${PNPM_VERSION}" typecheck
+npx -y "pnpm@${PNPM_VERSION}" build
+node .github/scripts/check-overrides.mjs   # needs the pinned pnpm on PATH
+```
+
+For every alert being fixed, confirm that no resolved version of the package in `pnpm-lock.yaml` still satisfies the alert's `vulnerable_version_range`. Compare with semver; do not compare strings. If a change affects the dev server (for example `webpack-dev-server`, `sockjs`, `ws`), also check that `pnpm start` serves HTTP 200.
+
+### 6. Open the pull request
+
+Use the branch `fix/security-alerts-YYYYMMDD`, and put these in the body:
+
+- A table: package, before, after, method (lockfile update, direct bump or override), alert numbers and severities.
+- For every new override or direct major bump: why it was needed, and the compatibility notes from step 3.
+- Toolchain findings (vulnerable pnpm, Node.js near end of life), with the recommended upgrade, even when this PR does not do it.
+- "Not fixed" alerts and why.
+- The verification that was run, and its results.
