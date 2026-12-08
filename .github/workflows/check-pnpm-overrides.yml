@@ -1,6 +1,6 @@
 name: Check pnpm overrides
 
-# pnpm.overrides in package.json force patched versions of vulnerable
+# overrides in pnpm-workspace.yaml force patched versions of vulnerable
 # transitive dependencies that upstream (Docusaurus) has not bumped yet.
 # This workflow detects when upstream catches up so the overrides can be
 # removed, instead of silently pinning old major versions forever.
@@ -14,6 +14,7 @@ on:
       - main
     paths:
       - package.json
+      - pnpm-workspace.yaml
       - pnpm-lock.yaml
       - .github/scripts/check-overrides.mjs
       - .github/workflows/check-pnpm-overrides.yml
@@ -35,7 +36,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version: 26
 
       - name: Check whether overrides are still needed
         id: check
@@ -46,7 +47,7 @@ jobs:
         env:
           REMOVABLE: ${{ steps.check.outputs.removable }}
         run: |
-          echo "::warning title=pnpm overrides can be removed::Upstream now resolves to patched versions without overrides: ${REMOVABLE}. Remove them from package.json pnpm.overrides."
+          echo "::warning title=pnpm overrides can be removed::Upstream now resolves to patched versions without overrides: ${REMOVABLE}. Remove them from overrides in pnpm-workspace.yaml."
 
       - name: Open or update tracking issue
         if: github.event_name != 'pull_request' && steps.check.outputs.removable != ''
@@ -64,7 +65,7 @@ jobs:
 
           ${TABLE}
 
-          Remove the entries from \`pnpm.overrides\` in \`package.json\`, run \`pnpm install\`, and confirm \`pnpm build\` passes.
+          Remove the entries from \`overrides\` in \`pnpm-workspace.yaml\`, run \`pnpm install\`, and confirm \`pnpm build\` passes.
 
           _Detected by [Check pnpm overrides](${RUN_URL})._
           EOF

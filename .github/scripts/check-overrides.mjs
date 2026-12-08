@@ -1,4 +1,4 @@
-// Checks whether each entry in package.json "pnpm.overrides" is still needed.
+// Checks whether each entry in pnpm-workspace.yaml "overrides" is still needed.
 //
 // For every override, it re-resolves the dependency tree WITHOUT the overrides
 // (lockfile-only, in a temp dir) and looks at which versions of that package the
@@ -15,12 +15,37 @@ import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-const overrides = pkg.pnpm?.overrides ?? {};
+const WORKSPACE = "pnpm-workspace.yaml";
+
+// Let pnpm parse its own config, so no YAML library is needed.
+const readOverrides = () => {
+  const out = execFileSync("pnpm", ["config", "get", "overrides", "--json"], { encoding: "utf8" }).trim();
+  if (!out || out === "undefined") return {};
+  return JSON.parse(out) ?? {};
+};
+
+// Remove the top-level "overrides:" block (and its indented entries) from the
+// workspace file, keeping every other setting.
+const stripOverridesBlock = (yaml) => {
+  const out = [];
+  let inBlock = false;
+  for (const line of yaml.split("\n")) {
+    if (/^overrides:\s*(#.*)?$/.test(line)) {
+      inBlock = true;
+      continue;
+    }
+    if (inBlock && (line === "" || /^\s/.test(line))) continue;
+    inBlock = false;
+    out.push(line);
+  }
+  return out.join("\n");
+};
+
+const overrides = readOverrides();
 const keys = Object.keys(overrides);
 
 if (keys.length === 0) {
-  console.log("No pnpm.overrides found. Nothing to check.");
+  console.log(`No overrides found in ${WORKSPACE}. Nothing to check.`);
   process.exit(0);
 }
 
@@ -50,11 +75,11 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Resolve the dependency tree without overrides in an isolated temp dir.
 const dir = mkdtempSync(join(tmpdir(), "override-check-"));
 try {
-  const stripped = structuredClone(pkg);
-  delete stripped.pnpm.overrides;
-  if (Object.keys(stripped.pnpm).length === 0) delete stripped.pnpm;
-  writeFileSync(join(dir, "package.json"), JSON.stringify(stripped, null, 2) + "\n");
+  copyFileSync("package.json", join(dir, "package.json"));
   copyFileSync("pnpm-lock.yaml", join(dir, "pnpm-lock.yaml"));
+  const stripped = stripOverridesBlock(readFileSync(WORKSPACE, "utf8"));
+  writeFileSync(join(dir, WORKSPACE), stripped);
+  if (/^overrides:/m.test(stripped)) throw new Error(`Failed to strip overrides from ${WORKSPACE}`);
 
   execFileSync("pnpm", ["install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile"], {
     cwd: dir,
