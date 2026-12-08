@@ -59,6 +59,16 @@ Review the pins at each of these triggers. Do not wait for a failure.
 
    Any result is a trigger. Dependabot does not raise alerts for the package manager declared in `packageManager`, so this check is the only signal.
 
+   This GitHub API is not available in Claude Code cloud sessions. They can only call repository-scoped endpoints (`repos/{owner}/{repo}/...`), and the call fails with "sessions are bound to their configured repositories". In that case, query the npm registry's bulk advisory endpoint. It serves the same GitHub-reviewed advisories: for pnpm 9.15.9, both sources returned the same 25 advisories.
+
+   ```sh
+   curl -s -X POST https://registry.npmjs.org/-/npm/v1/security/advisories/bulk \
+     -H 'content-type: application/json' -d "{\"pnpm\":[\"${PNPM_VERSION}\"]}" \
+     | node -e 'const d=JSON.parse(require("fs").readFileSync(0)); for (const a of d.pnpm ?? []) console.log([a.severity, a.url, a.title].join("\t"))'
+   ```
+
+   No output means there are no advisories. If the request itself fails (non-JSON output or an HTTP error), report that the check could not run. Do not treat a failure as zero.
+
 2. **Every security remediation run**, check whether the CI Node.js version is near or past end of life:
 
    ```sh
@@ -109,7 +119,14 @@ gh api --paginate 'repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=10
                (.security_vulnerability.first_patched_version.identifier // "none")] | @tsv'
 ```
 
-If this returns 403 because the token cannot read Dependabot alerts, fall back to `npx -y "pnpm@${PNPM_VERSION}" audit --json`, and say in the PR that alerts came from `pnpm audit`.
+In Claude Code cloud sessions this returns 403 ("Resource not accessible by integration"), because the Claude GitHub App cannot read Dependabot alerts. This is expected. Fall back to `pnpm audit`, which uses the same GitHub-reviewed advisories. On the lockfile from before #48, it reported the same 15 vulnerabilities as Dependabot: same packages, same severities.
+
+```sh
+npx -y "pnpm@${PNPM_VERSION}" audit --json \
+  | node -e 'const d=JSON.parse(require("fs").readFileSync(0)); for (const a of Object.values(d.advisories ?? {})) console.log([a.module_name, a.severity, a.vulnerable_versions, a.patched_versions, a.url].join("\t"))'
+```
+
+`pnpm audit` exits non-zero when it finds vulnerabilities, so judge by the output, not the exit code. With this fallback, use `vulnerable_versions` and `patched_versions` wherever the steps below say `vulnerable_version_range` and `first_patched_version`. Say in the PR that alerts came from `pnpm audit`, and refer to advisories by their GHSA URL instead of an alert number.
 
 Also run the two toolchain checks from "When to review the pinned versions".
 
@@ -150,7 +167,7 @@ npx -y "pnpm@${PNPM_VERSION}" build
 node .github/scripts/check-overrides.mjs   # needs the pinned pnpm on PATH
 ```
 
-For every alert being fixed, confirm that no resolved version of the package in `pnpm-lock.yaml` still satisfies the alert's `vulnerable_version_range`. Compare with semver; do not compare strings. If a change affects the dev server (for example `webpack-dev-server`, `sockjs`, `ws`), also check that `pnpm start` serves HTTP 200.
+For every alert being fixed, confirm that no resolved version of the package in `pnpm-lock.yaml` still satisfies the alert's `vulnerable_version_range`. Compare with semver; do not compare strings. Then rerun the `pnpm audit` command from step 1. The fixed advisories must no longer appear. If a change affects the dev server (for example `webpack-dev-server`, `sockjs`, `ws`), also check that `pnpm start` serves HTTP 200.
 
 ### 6. Open the pull request
 
