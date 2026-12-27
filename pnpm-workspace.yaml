@@ -6,7 +6,7 @@
 # Dependabot alerts and security updates would silently stop.
 # Side effect: a locally installed pnpm no longer switches itself to the
 # pinned version, so run lockfile-writing commands with the pinned pnpm
-# (see CLAUDE.md).
+# (see AGENTS.md).
 pmOnFail: ignore
 
 # Dependency install scripts are blocked unless listed here; CI fails on any
